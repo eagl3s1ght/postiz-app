@@ -59,6 +59,8 @@ import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validatio
 import { postContentPlainText } from '@gitroom/helpers/utils/sanitize.post.content';
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
+// FORK: optional PUBLIC_UPLOAD_BASE_URL rewrite for platform media handoff
+import { toPlatformMediaUrl } from '@gitroom/nestjs-libraries/fork/config/fork-flags';
 
 type PostWithConditionals = Post & {
   integration?: Integration;
@@ -702,7 +704,17 @@ export class PostsService {
         );
       }
 
-      return getImageList;
+      // FORK: rewrite http upload URLs for platform pull-from-URL only.
+      // Persisted image JSON above keeps FRONTEND_URL so the UI is unchanged.
+      return getImageList.map((m) => ({
+        ...m,
+        ...(typeof m?.url === 'string'
+          ? { url: toPlatformMediaUrl(m.url) }
+          : {}),
+        ...(typeof m?.path === 'string' && m.path.indexOf('http') === 0
+          ? { path: toPlatformMediaUrl(m.path) }
+          : {}),
+      }));
     } catch (err: any) {
       return (imagesList || []).filter((m) =>
         this.isAllowedMediaPath(m?.path)

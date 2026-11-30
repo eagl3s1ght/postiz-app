@@ -24,6 +24,8 @@ import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+// FORK: optional inbox/moderation scopes when FORK_INBOX_ENABLED=true
+import { forkFacebookScopes } from '@gitroom/nestjs-libraries/fork/config/fork-flags';
 
 export const META_GRAPH_API_VERSION = 'v25.0';
 
@@ -64,14 +66,15 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   noRefreshBeforeCall = true;
   // Page insights keep two years and allow 90 days per since/until request
   analyticsPreviousPeriod = true;
-  scopes = [
+  // FORK: forkFacebookScopes is a no-op when FORK_INBOX_ENABLED is off.
+  scopes = forkFacebookScopes([
     'pages_show_list',
     'business_management',
     'pages_manage_posts',
     'pages_manage_engagement',
     'pages_read_engagement',
     'read_insights',
-  ];
+  ]);
   override maxConcurrentJob = 500; // Facebook has reasonable rate limits
   editor = 'normal' as const;
   maxLength() {

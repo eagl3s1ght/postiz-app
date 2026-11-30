@@ -34,6 +34,8 @@ interface VariableContextInterface {
   googleAdsId?: string;
   googleAdsTrialTracking?: string;
   recaptchaSiteKey?: string;
+  // FORK: Facebook inbox + comment moderation nav/UI
+  forkInboxEnabled?: boolean;
 }
 const VariableContext = createContext({
   stripeClient: '',
@@ -67,6 +69,7 @@ const VariableContext = createContext({
   sentryDsn: '',
   extensionId: '',
   recaptchaSiteKey: '',
+  forkInboxEnabled: false,
 } as VariableContextInterface);
 export const VariableContextComponent: FC<
   VariableContextInterface & {

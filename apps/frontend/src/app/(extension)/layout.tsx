@@ -54,6 +54,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             !!process.env.RUNPOD_API_KEY &&
             !!process.env.RUNPOD_ENDPOINT_ID
           }
+          // FORK:
+          forkInboxEnabled={false}
         >
           <LayoutContext>
             <UtmSaver />
