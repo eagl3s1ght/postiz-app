@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Organization } from '@prisma/client';
@@ -26,9 +27,10 @@ export class ForkInboxController {
   @Get('/:integrationId/conversations')
   listConversations(
     @GetOrgFromRequest() org: Organization,
-    @Param('integrationId') integrationId: string
+    @Param('integrationId') integrationId: string,
+    @Query('after') after?: string
   ) {
-    return this._inbox.listConversations(org.id, integrationId);
+    return this._inbox.listConversations(org.id, integrationId, after);
   }
 
   @Get('/:integrationId/conversations/:conversationId/messages')
@@ -67,18 +69,20 @@ export class ForkInboxController {
   @Get('/:integrationId/posts')
   listPosts(
     @GetOrgFromRequest() org: Organization,
-    @Param('integrationId') integrationId: string
+    @Param('integrationId') integrationId: string,
+    @Query('after') after?: string
   ) {
-    return this._inbox.listPosts(org.id, integrationId);
+    return this._inbox.listPosts(org.id, integrationId, after);
   }
 
   @Get('/:integrationId/posts/:postId/comments')
   listComments(
     @GetOrgFromRequest() org: Organization,
     @Param('integrationId') integrationId: string,
-    @Param('postId') postId: string
+    @Param('postId') postId: string,
+    @Query('after') after?: string
   ) {
-    return this._inbox.listComments(org.id, integrationId, postId);
+    return this._inbox.listComments(org.id, integrationId, postId, after);
   }
 
   @Post('/:integrationId/comments/:commentId/reply')

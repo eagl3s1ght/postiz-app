@@ -12,7 +12,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
-import { verifyFacebookWebhookSignature } from '@gitroom/nestjs-libraries/fork/inbox/facebook-graph.client';
+import {
+  verifyFacebookWebhookSignature,
+  verifyFacebookWebhookVerifyToken,
+} from '@gitroom/nestjs-libraries/fork/inbox/facebook-graph.client';
 import { isForkInboxEnabled } from '@gitroom/nestjs-libraries/fork/config/fork-flags';
 
 /**
@@ -34,7 +37,10 @@ export class ForkFacebookWebhookController {
       throw new ForbiddenException('Fork inbox is disabled');
     }
     const expected = process.env.FORK_FACEBOOK_WEBHOOK_VERIFY_TOKEN;
-    if (mode === 'subscribe' && expected && token === expected) {
+    if (
+      mode === 'subscribe' &&
+      verifyFacebookWebhookVerifyToken(token, expected)
+    ) {
       return challenge;
     }
     throw new ForbiddenException('Webhook verification failed');

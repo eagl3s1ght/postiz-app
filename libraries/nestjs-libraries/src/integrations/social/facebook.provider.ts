@@ -25,7 +25,10 @@ import { timer } from '@gitroom/helpers/utils/timer';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 // FORK: optional inbox/moderation scopes when FORK_INBOX_ENABLED=true
-import { forkFacebookScopes } from '@gitroom/nestjs-libraries/fork/config/fork-flags';
+import {
+  facebookScopesForCheck,
+  forkFacebookScopes,
+} from '@gitroom/nestjs-libraries/fork/config/fork-flags';
 
 export const META_GRAPH_API_VERSION = 'v25.0';
 
@@ -405,7 +408,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     const permissions = data
       .filter((d: any) => d.status === 'granted')
       .map((p: any) => p.permission);
-    this.checkScopes(this.scopes, permissions);
+    // FORK: request fork scopes in OAuth, but only enforce upstream scopes here
+    // so declining messaging/comment scopes does not block connecting the Page.
+    this.checkScopes(facebookScopesForCheck(this.scopes), permissions);
 
     const { id, name, picture } = await (
       await fetch(

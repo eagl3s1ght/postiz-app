@@ -6,11 +6,11 @@ export function isForkInboxEnabled(): boolean {
   return process.env.FORK_INBOX_ENABLED === 'true';
 }
 
-export function isForkInboxPollFallbackEnabled(): boolean {
-  return process.env.FORK_INBOX_POLL_FALLBACK === 'true';
-}
-
-/** Extra Facebook OAuth scopes needed for inbox + comment moderation. */
+/**
+ * Extra Facebook OAuth scopes requested for inbox + comment moderation.
+ * These are requested during OAuth but deliberately excluded from
+ * checkScopes so declining them does not block connecting the Page.
+ */
 export const FORK_FACEBOOK_INBOX_SCOPES = [
   'pages_messaging',
   'pages_read_user_content',
@@ -26,6 +26,15 @@ export function forkFacebookScopes(base: string[]): string[] {
     set.add(scope);
   }
   return [...set];
+}
+
+/** Scopes that must be granted for the connection to succeed (upstream only). */
+export function facebookScopesForCheck(requestedScopes: string[]): string[] {
+  if (!isForkInboxEnabled()) {
+    return requestedScopes;
+  }
+  const fork = new Set<string>(FORK_FACEBOOK_INBOX_SCOPES);
+  return requestedScopes.filter((s) => !fork.has(s));
 }
 
 export function getPublicUploadBaseUrl(): string | undefined {

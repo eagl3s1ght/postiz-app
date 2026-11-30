@@ -8,92 +8,115 @@ Fork-only features live in separate paths so upstream updates stay easy.
 ```bash
 git remote add upstream https://github.com/gitroomhq/postiz-app.git   # once
 git fetch upstream
-./scripts/fork-sync.sh                 # fetch + rebase/merge + tests
+./scripts/fork-sync.sh                 # fetch + merge (default) + tests
+./scripts/fork-sync.sh rebase          # optional: rebase instead of merge
 ```
 
-Prefer `rebase` (default). Pass `merge` to merge instead:
-
-```bash
-./scripts/fork-sync.sh merge
-```
+`fork-sync.sh` **refuses to run on a dirty worktree**. Default strategy is **merge**.
 
 ## Feature flags / env
 
 | Variable | Purpose |
 |---|---|
 | `FORK_INBOX_ENABLED=true` | Enables Facebook Page inbox + comment moderation API/UI. Off = upstream behaviour. |
+| `NEXT_PUBLIC_FORK_INBOX_ENABLED=true` | Shows Inbox / Moderation nav + AGPL source link in the UI. |
 | `PUBLIC_UPLOAD_BASE_URL` | When set **and** `STORAGE_PROVIDER=local`, media URLs handed to platforms (Meta / TikTok / Threads pull-from-URL) use this base instead of `FRONTEND_URL`. UI keeps `FRONTEND_URL`. Unset = upstream behaviour. |
-| `FORK_FACEBOOK_WEBHOOK_VERIFY_TOKEN` | Meta webhook verify token (Messenger + feed). |
+| `FORK_FACEBOOK_WEBHOOK_VERIFY_TOKEN` | Meta webhook verify token (Messenger + feed). Compared timing-safe. |
 | `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET` | Existing Postiz Meta app credentials (signature validation uses the secret). |
-| `FORK_INBOX_POLL_FALLBACK=true` | Enables server-side polling helpers when webhooks cannot reach a tailnet-only host. |
+| `FORK_COOKIE_DOMAIN` | Optional cookie Domain override (e.g. `tail707d15.ts.net`). Empty string = host-only cookie. When unset, cookie domain is PSL-aware via `tldts` `allowPrivateDomains` (Tailscale Serve safe). |
 
-Also set `NEXT_PUBLIC_FORK_INBOX_ENABLED=true` on the frontend so Inbox / Moderation nav items appear.
+Also set `FRONTEND_URL=https://whitebox.tail707d15.ts.net:8443` (or your Serve URL) consistently.
 
 ## Required Meta app permissions
 
-When `FORK_INBOX_ENABLED=true`, Facebook OAuth requests these **additional** scopes (on top of Postiz upstream):
+When `FORK_INBOX_ENABLED=true`, Facebook OAuth **requests** these additional scopes (on top of Postiz upstream):
 
 - `pages_messaging` — Messenger conversations (list / read / reply)
 - `pages_read_user_content` — read comments / user content on Page posts
 - `pages_manage_metadata` — page subscriptions / webhook metadata
 
-Already requested by upstream Postiz (still required):
+Already requested by upstream Postiz (still required and **enforced** by `checkScopes`):
 
 - `pages_show_list`, `business_management`, `pages_manage_posts`
 - `pages_manage_engagement`, `pages_read_engagement`, `read_insights`
 
-Reconnect every Facebook Page after enabling the flag so the new scopes are granted.
+Fork scopes are **requested but not enforced** by `checkScopes`, so declining them does not block connecting the Page. Inbox/Moderation then show a “missing inbox permissions — reconnect” state when Graph returns `#10` / `#200`.
 
-## Meta webhook setup
+Reconnect every Facebook Page after enabling the flag so the new scopes can be granted.
 
-1. In Meta Developer Console → your app → Webhooks, subscribe the **Page** product.
-2. Callback URL: `https://<your-public-backend>/fork/facebook/webhook`
-3. Verify token: value of `FORK_FACEBOOK_WEBHOOK_VERIFY_TOKEN`
-4. Subscribe fields: `messages`, `messaging_postbacks`, `message_deliveries`, `message_reads`, `feed` (for comments).
-5. Signatures are validated with `X-Hub-Signature-256` using `FACEBOOK_APP_SECRET`. Invalid signatures are rejected.
-6. After connecting a Page in Postiz, call `POST /fork/inbox/:integrationId/subscribe` (or use the UI) so the Page is subscribed to the app.
+## Meta webhooks vs Tailscale (polling is primary)
 
-### Polling fallback (tailnet / no public webhook)
+Postiz behind **Tailscale Serve** (`https://…ts.net:8443`) is typically **not reachable from the public internet**, so Meta **cannot** deliver webhooks to it. **Polling is the real mechanism** for inbox and comments in this deployment:
 
-If Meta cannot reach your host (e.g. Tailscale-only), leave webhooks unconfigured and rely on the UI poll interval (conversations ~8s, thread ~5s, comments on demand / refresh). Optionally set `FORK_INBOX_POLL_FALLBACK=true` for documented poll helpers. No webhook = no realtime push; behaviour still matches Dirigenten's poll-based UX.
+- Conversations / messages / comments refresh about every **30s** (backed off on Graph rate-limit errors 4 / 17 / 32 / 613 and HTTP 429/502/503).
+- `refreshWhenHidden: false` so background tabs do not keep hammering Graph.
+
+Optional public webhook (only if you expose a public callback, e.g. via a tunnel):
+
+1. Callback URL: `https://<public-backend>/fork/facebook/webhook`
+2. Verify token: `FORK_FACEBOOK_WEBHOOK_VERIFY_TOKEN` (timing-safe compare)
+3. Signatures: `X-Hub-Signature-256` with `FACEBOOK_APP_SECRET` (required; unsigned rejected)
+4. Subscribe fields: `messages`, `messaging_postbacks`, `message_deliveries`, `message_reads`, `feed`
+5. After connecting a Page: `POST /fork/inbox/:integrationId/subscribe` (or UI button)
+
+## Cookie domain (Tailscale / PSL)
+
+Upstream `getCookieUrlFromDomain` treated `*.ts.net` as `.ts.net` (public suffix), so browsers dropped the auth cookie (login loops — upstream `#1212`).
+
+Fork fix in `libraries/helpers/src/subdomain/subdomain.management.ts`:
+
+- `tldts` with `allowPrivateDomains: true` → `whitebox.tail707d15.ts.net` → `.tail707d15.ts.net`
+- `app.example.com` → `.example.com` (unchanged)
+- localhost / unresolvable → host-only (`Domain` omitted)
+- Optional `FORK_COOKIE_DOMAIN` override
+
+## `/api` behind TLS proxies
+
+Bare `/api` used to absolute-redirect to `http://<host>:5000/api/`. Fork nginx adds a relative `308 /api/` for `location = /api` so Tailscale Serve keeps the external scheme/port. Prefer `/api/` with a trailing slash.
 
 ## New code locations (do not merge into upstream files)
 
-- `libraries/nestjs-libraries/src/fork/` — Graph client, inbox/comments services, upload URL helper, flags
+- `libraries/nestjs-libraries/src/fork/` — Graph client, ID validation, inbox service, upload URL helper, flags, cookie tests
+- `libraries/nestjs-libraries/src/dtos/fork/` — request DTOs
 - `apps/backend/src/api/routes/fork/` — REST + webhook controllers
 - `apps/frontend/src/components/fork/` — Inbox + moderation UI
 - `apps/frontend/src/app/(app)/(site)/inbox/` and `.../moderation/` — thin route pages
-- `scripts/fork-sync.sh`, `FORK.md`, `.github/workflows/fork-sync.yml`
+- `scripts/fork-sync.sh`, `FORK.md`, `.github/workflows/fork-sync.yml`, `.github/workflows/fork-tests.yml`
 
 ## Touched upstream files (conflict surface)
 
 Every edit in these files is marked with `// FORK:` (or `# FORK:`) comments and is additive / feature-flagged:
 
-1. `libraries/nestjs-libraries/src/integrations/social/facebook.provider.ts` — optional extra OAuth scopes via `forkFacebookScopes`
-2. `libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts` — `PUBLIC_UPLOAD_BASE_URL` rewrite in `updateMedia` return path
-3. `apps/backend/src/api/api.module.ts` — register fork controllers/providers when enabled
-4. `apps/frontend/src/components/layout/top.menu.tsx` — Inbox / Moderation nav when flagged
-5. `libraries/react-shared-libraries/src/helpers/variable.context.tsx` — `forkInboxEnabled` flag
-6. `apps/frontend/src/app/(app)/layout.tsx` — pass `forkInboxEnabled` into VariableContext
-7. `apps/frontend/src/app/(extension)/layout.tsx` — same (default false)
-8. `apps/frontend/src/app/(provider)/layout.tsx` — same (default false)
-9. `.env.example` — document fork env vars
-10. `package.json` — adds `test:fork` script only
+1. `libraries/nestjs-libraries/src/integrations/social/facebook.provider.ts` — request fork scopes; `checkScopes` uses upstream-only set
+2. `libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts` — `PUBLIC_UPLOAD_BASE_URL` rewrite
+3. `libraries/helpers/src/subdomain/subdomain.management.ts` — PSL-aware cookie domain
+4. `apps/backend/src/api/api.module.ts` — register fork controllers/providers when enabled
+5. `apps/frontend/src/components/layout/top.menu.tsx` — Inbox / Moderation nav when flagged
+6. `libraries/react-shared-libraries/src/helpers/variable.context.tsx` — `forkInboxEnabled`
+7. `apps/frontend/src/app/(app)/layout.tsx` — pass `forkInboxEnabled`
+8. `apps/frontend/src/app/(extension)/layout.tsx` — default false
+9. `apps/frontend/src/app/(provider)/layout.tsx` — default false
+10. `var/docker/nginx.conf` — relative `/api` → `/api/` redirect
+11. `.env.example` — fork env vars
+12. `package.json` — `test:fork` script
 
 No upstream Prisma models are altered. No new DB tables are required (live Graph API + client polling).
 
 ## Security
 
-- All authenticated fork routes use the same `AuthMiddleware` + `GetOrgFromRequest` as the rest of Postiz.
-- Every Graph call resolves the Facebook integration with `organizationId` + `id` (tenant isolation).
-- Webhook signature validation is mandatory when `FACEBOOK_APP_SECRET` is set.
+- Authenticated fork routes use `AuthMiddleware` + `GetOrgFromRequest`.
+- Every Graph call resolves the Facebook integration with `organizationId` + `id`.
+- Conversation / post / comment / PSID path params are validated with strict regexes and `encodeURIComponent`’d; injection attempts return **400**.
+- Webhook signature + verify-token comparisons are timing-safe; secret required.
 - Access tokens are never logged or returned in API responses.
 
-## Docker
-
-Same flow as upstream:
+## Tests / Docker
 
 ```bash
+pnpm test:fork
 docker build -f Dockerfile.dev -t postiz-app:fork .
-# replace ghcr.io/gitroomhq/postiz-app in compose with this image
 ```
+
+## AGPL §13
+
+When fork features are enabled in the UI, Inbox and Moderation show a visible link to the corresponding source: https://github.com/eagl3s1ght/postiz-app

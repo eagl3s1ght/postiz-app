@@ -5,12 +5,17 @@ import dayjs from 'dayjs';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useFacebookPages } from '@gitroom/frontend/components/fork/inbox/use.facebook.pages';
+import { ForkApiError, readForkError } from '@gitroom/frontend/components/fork/inbox/use.inbox';
 import {
   ModerationComment,
   ModerationPost,
   useModerationComments,
   useModerationPosts,
 } from '@gitroom/frontend/components/fork/moderation/use.moderation';
+import {
+  ForkPermissionBanner,
+  ForkSourceLink,
+} from '@gitroom/frontend/components/fork/fork-status';
 
 export const ForkModerationComponent = () => {
   const { forkInboxEnabled } = useVariables();
@@ -20,7 +25,7 @@ export const ForkModerationComponent = () => {
   const [selectedPost, setSelectedPost] = useState<ModerationPost | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ForkApiError | null>(null);
 
   useEffect(() => {
     if (!integrationId && pages?.[0]?.id) {
@@ -29,25 +34,35 @@ export const ForkModerationComponent = () => {
   }, [pages, integrationId]);
 
   const {
-    data: posts,
+    posts,
     isLoading: postsLoading,
     mutate: mutatePosts,
+    loadMore: loadMorePosts,
+    loadingMore: loadingMorePosts,
+    nextCursor: postsCursor,
+    error: postsError,
   } = useModerationPosts(integrationId || undefined);
 
   const {
-    data: comments,
+    comments,
     isLoading: commentsLoading,
     mutate: mutateComments,
+    loadMore: loadMoreComments,
+    loadingMore: loadingMoreComments,
+    nextCursor: commentsCursor,
+    error: commentsError,
   } = useModerationComments(integrationId || undefined, selectedPost?.id);
+
+  const bannerError = actionError || postsError || commentsError;
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
-    setError(null);
+    setActionError(null);
     try {
       await fn();
       await mutateComments();
     } catch (e: any) {
-      setError(e?.message || 'Action failed');
+      setActionError(e);
     } finally {
       setBusy(null);
     }
@@ -57,17 +72,19 @@ export const ForkModerationComponent = () => {
     run(`reply-${comment.id}`, async () => {
       const message = (replyDrafts[comment.id] || '').trim();
       if (!message) {
-        throw new Error('Reply text required');
+        throw { message: 'Reply text required', status: 400 };
       }
       const res = await fetch(
-        `/fork/inbox/${integrationId}/comments/${comment.id}/reply`,
+        `/fork/inbox/${integrationId}/comments/${encodeURIComponent(
+          comment.id
+        )}/reply`,
         {
           method: 'POST',
           body: JSON.stringify({ message }),
         }
       );
       if (!res.ok) {
-        throw new Error('Reply failed');
+        throw await readForkError(res);
       }
       setReplyDrafts((d) => ({ ...d, [comment.id]: '' }));
     });
@@ -75,39 +92,53 @@ export const ForkModerationComponent = () => {
   const setHidden = (comment: ModerationComment, hidden: boolean) =>
     run(`hide-${comment.id}`, async () => {
       const res = await fetch(
-        `/fork/inbox/${integrationId}/comments/${comment.id}/visibility`,
+        `/fork/inbox/${integrationId}/comments/${encodeURIComponent(
+          comment.id
+        )}/visibility`,
         {
           method: 'PUT',
           body: JSON.stringify({ hidden }),
         }
       );
       if (!res.ok) {
-        throw new Error(hidden ? 'Hide failed' : 'Unhide failed');
+        throw await readForkError(res);
       }
     });
 
-  const remove = (comment: ModerationComment) =>
-    run(`del-${comment.id}`, async () => {
+  const remove = (comment: ModerationComment) => {
+    if (
+      !window.confirm(
+        'Delete this comment on Facebook? This cannot be undone.'
+      )
+    ) {
+      return;
+    }
+    return run(`del-${comment.id}`, async () => {
       const res = await fetch(
-        `/fork/inbox/${integrationId}/comments/${comment.id}`,
+        `/fork/inbox/${integrationId}/comments/${encodeURIComponent(
+          comment.id
+        )}`,
         { method: 'DELETE' }
       );
       if (!res.ok) {
-        throw new Error('Delete failed');
+        throw await readForkError(res);
       }
     });
+  };
 
   const like = (comment: ModerationComment, next: boolean) =>
     run(`like-${comment.id}`, async () => {
       const res = await fetch(
-        `/fork/inbox/${integrationId}/comments/${comment.id}/like`,
+        `/fork/inbox/${integrationId}/comments/${encodeURIComponent(
+          comment.id
+        )}/like`,
         {
           method: 'POST',
           body: JSON.stringify({ like: next }),
         }
       );
       if (!res.ok) {
-        throw new Error('Like failed');
+        throw await readForkError(res);
       }
     });
 
@@ -134,6 +165,7 @@ export const ForkModerationComponent = () => {
           Connect a Facebook Page first, then reconnect to grant comment
           permissions.
         </p>
+        <ForkSourceLink />
       </div>
     );
   }
@@ -149,6 +181,7 @@ export const ForkModerationComponent = () => {
             onChange={(e) => {
               setIntegrationId(e.target.value);
               setSelectedPost(null);
+              setActionError(null);
             }}
           >
             {pages.map((p: any) => (
@@ -167,20 +200,17 @@ export const ForkModerationComponent = () => {
         </div>
       </div>
 
-      {error && (
-        <div className="text-[13px] text-red-400 bg-newBgColorInner border border-newBorder rounded-[8px] px-[12px] py-[8px]">
-          {error}
-        </div>
-      )}
+      <ForkPermissionBanner error={bannerError} />
+      <ForkSourceLink />
 
       <div className="flex flex-1 min-h-0 border border-newBorder rounded-[12px] overflow-hidden bg-newBgColorInner">
         <div className="w-full max-w-[360px] border-r border-newBorder overflow-y-auto">
-          {postsLoading && (
+          {postsLoading && !posts.length && (
             <div className="p-[12px] text-newTextItemBlur text-[13px]">
               Loading posts…
             </div>
           )}
-          {(posts || []).map((p) => (
+          {posts.map((p) => (
             <button
               type="button"
               key={p.id}
@@ -202,10 +232,20 @@ export const ForkModerationComponent = () => {
               </div>
             </button>
           ))}
-          {!postsLoading && (posts || []).length === 0 && (
+          {!postsLoading && posts.length === 0 && (
             <div className="p-[12px] text-newTextItemBlur text-[13px]">
               No Page posts found.
             </div>
+          )}
+          {!!postsCursor && (
+            <button
+              type="button"
+              disabled={loadingMorePosts}
+              onClick={loadMorePosts}
+              className="w-full text-[12px] py-[10px] text-newTextItemBlur hover:text-newTableTextFocused"
+            >
+              {loadingMorePosts ? 'Loading…' : 'Load more'}
+            </button>
           )}
         </div>
 
@@ -214,91 +254,103 @@ export const ForkModerationComponent = () => {
             <div className="m-auto text-newTextItemBlur text-[14px]">
               Select a post to moderate comments
             </div>
-          ) : commentsLoading ? (
+          ) : commentsLoading && !comments.length ? (
             <div className="text-newTextItemBlur text-[13px]">
               Loading comments…
             </div>
-          ) : (comments || []).length === 0 ? (
+          ) : comments.length === 0 ? (
             <div className="text-newTextItemBlur text-[13px]">
               No comments on this post.
             </div>
           ) : (
-            (comments || []).map((c) => (
-              <div
-                key={c.id}
-                className={`border border-newBorder rounded-[10px] p-[12px] flex flex-col gap-[8px] ${
-                  c.isHidden ? 'opacity-60' : ''
-                }`}
-              >
-                <div className="flex items-start justify-between gap-[8px]">
-                  <div>
-                    <div className="text-[13px] font-[600]">
-                      {c.fromName || 'User'}
-                      {c.isHidden ? ' · hidden' : ''}
-                      {c.parentId ? ' · reply' : ''}
-                    </div>
-                    <div className="text-[11px] text-newTextItemBlur">
-                      {c.createdTime
-                        ? dayjs(c.createdTime).format('MMM D, HH:mm')
-                        : ''}
-                      {typeof c.likeCount === 'number'
-                        ? ` · ${c.likeCount} likes`
-                        : ''}
+            <>
+              {comments.map((c) => (
+                <div
+                  key={c.id}
+                  className={`border border-newBorder rounded-[10px] p-[12px] flex flex-col gap-[8px] ${
+                    c.isHidden ? 'opacity-60' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-[8px]">
+                    <div>
+                      <div className="text-[13px] font-[600]">
+                        {c.fromName || 'User'}
+                        {c.isHidden ? ' · hidden' : ''}
+                        {c.parentId ? ' · reply' : ''}
+                      </div>
+                      <div className="text-[11px] text-newTextItemBlur">
+                        {c.createdTime
+                          ? dayjs(c.createdTime).format('MMM D, HH:mm')
+                          : ''}
+                        {typeof c.likeCount === 'number'
+                          ? ` · ${c.likeCount} likes`
+                          : ''}
+                      </div>
                     </div>
                   </div>
+                  <div className="text-[14px] whitespace-pre-wrap">
+                    {c.message || '(empty)'}
+                  </div>
+                  <div className="flex flex-wrap gap-[6px]">
+                    <button
+                      type="button"
+                      disabled={busy === `like-${c.id}`}
+                      onClick={() => like(c, !c.isLiked)}
+                      className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
+                    >
+                      {c.isLiked ? 'Unlike' : 'Like'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy === `hide-${c.id}`}
+                      onClick={() => setHidden(c, !c.isHidden)}
+                      className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
+                    >
+                      {c.isHidden ? 'Unhide' : 'Hide'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy === `del-${c.id}`}
+                      onClick={() => remove(c)}
+                      className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                  <div className="flex gap-[6px]">
+                    <input
+                      value={replyDrafts[c.id] || ''}
+                      onChange={(e) =>
+                        setReplyDrafts((d) => ({
+                          ...d,
+                          [c.id]: e.target.value,
+                        }))
+                      }
+                      placeholder="Reply as Page…"
+                      className="flex-1 bg-newBgColor border border-newBorder rounded-[8px] px-[10px] py-[6px] text-[13px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy === `reply-${c.id}`}
+                      onClick={() => reply(c)}
+                      className="bg-newBtnPrimary text-white rounded-[8px] px-[12px] py-[6px] text-[13px] disabled:opacity-50"
+                    >
+                      Reply
+                    </button>
+                  </div>
                 </div>
-                <div className="text-[14px] whitespace-pre-wrap">
-                  {c.message || '(empty)'}
-                </div>
-                <div className="flex flex-wrap gap-[6px]">
-                  <button
-                    type="button"
-                    disabled={busy === `like-${c.id}`}
-                    onClick={() => like(c, !c.isLiked)}
-                    className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
-                  >
-                    {c.isLiked ? 'Unlike' : 'Like'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy === `hide-${c.id}`}
-                    onClick={() => setHidden(c, !c.isHidden)}
-                    className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
-                  >
-                    {c.isHidden ? 'Unhide' : 'Hide'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy === `del-${c.id}`}
-                    onClick={() => remove(c)}
-                    className="text-[12px] bg-newBtnSimple rounded-[6px] px-[8px] py-[4px]"
-                  >
-                    Delete
-                  </button>
-                </div>
-                <div className="flex gap-[6px]">
-                  <input
-                    value={replyDrafts[c.id] || ''}
-                    onChange={(e) =>
-                      setReplyDrafts((d) => ({
-                        ...d,
-                        [c.id]: e.target.value,
-                      }))
-                    }
-                    placeholder="Reply as Page…"
-                    className="flex-1 bg-newBgColor border border-newBorder rounded-[8px] px-[10px] py-[6px] text-[13px]"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy === `reply-${c.id}`}
-                    onClick={() => reply(c)}
-                    className="bg-newBtnPrimary text-white rounded-[8px] px-[12px] py-[6px] text-[13px] disabled:opacity-50"
-                  >
-                    Reply
-                  </button>
-                </div>
-              </div>
-            ))
+              ))}
+              {!!commentsCursor && (
+                <button
+                  type="button"
+                  disabled={loadingMoreComments}
+                  onClick={loadMoreComments}
+                  className="text-[12px] py-[8px] text-newTextItemBlur hover:text-newTableTextFocused self-start"
+                >
+                  {loadingMoreComments ? 'Loading…' : 'Load more comments'}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

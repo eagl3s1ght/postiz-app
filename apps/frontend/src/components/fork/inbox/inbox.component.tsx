@@ -6,10 +6,16 @@ import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useFacebookPages } from '@gitroom/frontend/components/fork/inbox/use.facebook.pages';
 import {
+  ForkApiError,
   InboxConversation,
+  readForkError,
   useInboxConversations,
   useInboxMessages,
 } from '@gitroom/frontend/components/fork/inbox/use.inbox';
+import {
+  ForkPermissionBanner,
+  ForkSourceLink,
+} from '@gitroom/frontend/components/fork/fork-status';
 
 export const ForkInboxComponent = () => {
   const { forkInboxEnabled } = useVariables();
@@ -20,7 +26,7 @@ export const ForkInboxComponent = () => {
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ForkApiError | null>(null);
 
   useEffect(() => {
     if (!integrationId && pages?.[0]?.id) {
@@ -29,15 +35,20 @@ export const ForkInboxComponent = () => {
   }, [pages, integrationId]);
 
   const {
-    data: conversations,
+    conversations,
     isLoading: convLoading,
     mutate: mutateConv,
+    loadMore,
+    loadingMore,
+    nextCursor,
+    error: convError,
   } = useInboxConversations(integrationId || undefined);
 
   const {
     data: messages,
     isLoading: msgLoading,
     mutate: mutateMsg,
+    error: msgError,
   } = useInboxMessages(integrationId || undefined, selected?.id);
 
   const filtered = useMemo(() => {
@@ -51,15 +62,19 @@ export const ForkInboxComponent = () => {
     });
   }, [conversations, query]);
 
+  const bannerError = actionError || convError || (msgError as ForkApiError);
+
   const send = async () => {
     if (!selected || !integrationId || !draft.trim()) {
       return;
     }
     setSending(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch(
-        `/fork/inbox/${integrationId}/conversations/${selected.id}/messages`,
+        `/fork/inbox/${integrationId}/conversations/${encodeURIComponent(
+          selected.id
+        )}/messages`,
         {
           method: 'POST',
           body: JSON.stringify({
@@ -69,13 +84,12 @@ export const ForkInboxComponent = () => {
         }
       );
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body?.message || 'Failed to send');
+        throw await readForkError(res);
       }
       setDraft('');
       await Promise.all([mutateMsg(), mutateConv()]);
     } catch (e: any) {
-      setError(e?.message || 'Failed to send');
+      setActionError(e);
     } finally {
       setSending(false);
     }
@@ -85,16 +99,16 @@ export const ForkInboxComponent = () => {
     if (!integrationId) {
       return;
     }
-    setError(null);
+    setActionError(null);
     try {
       const res = await fetch(`/fork/inbox/${integrationId}/subscribe`, {
         method: 'POST',
       });
       if (!res.ok) {
-        throw new Error('Subscribe failed');
+        throw await readForkError(res);
       }
     } catch (e: any) {
-      setError(e?.message || 'Subscribe failed');
+      setActionError(e);
     }
   };
 
@@ -118,6 +132,7 @@ export const ForkInboxComponent = () => {
           Connect a Facebook Page under Calendar / channels, then reconnect so
           messaging permissions are granted.
         </p>
+        <ForkSourceLink />
       </div>
     );
   }
@@ -133,6 +148,7 @@ export const ForkInboxComponent = () => {
             onChange={(e) => {
               setIntegrationId(e.target.value);
               setSelected(null);
+              setActionError(null);
             }}
           >
             {pages.map((p: any) => (
@@ -151,11 +167,8 @@ export const ForkInboxComponent = () => {
         </div>
       </div>
 
-      {error && (
-        <div className="text-[13px] text-red-400 bg-newBgColorInner border border-newBorder rounded-[8px] px-[12px] py-[8px]">
-          {error}
-        </div>
-      )}
+      <ForkPermissionBanner error={bannerError} />
+      <ForkSourceLink />
 
       <div className="flex flex-1 min-h-0 border border-newBorder rounded-[12px] overflow-hidden bg-newBgColorInner">
         <div className="w-full max-w-[340px] border-r border-newBorder flex flex-col">
@@ -168,7 +181,7 @@ export const ForkInboxComponent = () => {
             />
           </div>
           <div className="flex-1 overflow-y-auto">
-            {convLoading && (
+            {convLoading && !conversations.length && (
               <div className="p-[12px] text-newTextItemBlur text-[13px]">
                 Loading…
               </div>
@@ -216,6 +229,16 @@ export const ForkInboxComponent = () => {
                 </div>
               </button>
             ))}
+            {!!nextCursor && (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={loadMore}
+                className="w-full text-[12px] py-[10px] text-newTextItemBlur hover:text-newTableTextFocused"
+              >
+                {loadingMore ? 'Loading…' : 'Load more'}
+              </button>
+            )}
           </div>
         </div>
 

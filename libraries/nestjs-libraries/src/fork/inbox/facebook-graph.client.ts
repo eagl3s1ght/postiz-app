@@ -1,4 +1,12 @@
 import { createHmac, timingSafeEqual } from 'crypto';
+import {
+  assertCommentId,
+  assertConversationId,
+  assertPageId,
+  assertPostId,
+  assertPsid,
+  encSeg,
+} from '@gitroom/nestjs-libraries/fork/inbox/graph-ids';
 
 /** Keep in sync with META_GRAPH_API_VERSION in facebook.provider.ts (avoid importing that module here). */
 export const FORK_META_GRAPH_API_VERSION = 'v25.0';
@@ -48,15 +56,36 @@ export type GraphComment = {
   isLiked?: boolean;
 };
 
+export type GraphPage<T> = {
+  data: T[];
+  nextCursor?: string;
+};
+
+export class FacebookGraphError extends Error {
+  constructor(
+    message: string,
+    public readonly code?: number,
+    public readonly errorSubcode?: number,
+    public readonly httpStatus?: number
+  ) {
+    super(message);
+    this.name = 'FacebookGraphError';
+  }
+}
+
 type FetchLike = typeof fetch;
 
 export class FacebookGraphClient {
+  readonly pageId: string;
+
   constructor(
-    private readonly pageId: string,
+    pageId: string,
     private readonly pageAccessToken: string,
     private readonly fetchImpl: FetchLike = fetch,
     private readonly apiVersion = FORK_META_GRAPH_API_VERSION
-  ) {}
+  ) {
+    this.pageId = assertPageId(pageId);
+  }
 
   private base(path: string) {
     const sep = path.includes('?') ? '&' : '?';
@@ -73,44 +102,66 @@ export class FacebookGraphClient {
     const res = await this.fetchImpl(this.base(path), init);
     const body = await res.json().catch(() => ({}));
     if (!res.ok || (body as any)?.error) {
+      const err = (body as any)?.error || {};
       const msg =
-        (body as any)?.error?.message ||
-        `Facebook Graph ${label} failed (${res.status})`;
+        err.message || `Facebook Graph ${label} failed (${res.status})`;
       // Never include tokens in thrown errors
-      throw new Error(msg);
+      throw new FacebookGraphError(
+        msg,
+        typeof err.code === 'number' ? err.code : undefined,
+        typeof err.error_subcode === 'number' ? err.error_subcode : undefined,
+        res.status
+      );
     }
     return body as T;
   }
 
-  async listConversations(limit = 50): Promise<GraphConversation[]> {
-    const data = await this.graph<{ data?: any[] }>(
-      `/${this.pageId}/conversations?fields=id,updated_time,snippet,unread_count,message_count,participants{id,name,picture}&limit=${limit}`,
+  private mapConversation(c: any): GraphConversation {
+    const other = (c.participants?.data || []).find(
+      (p: any) => String(p.id) !== String(this.pageId)
+    );
+    return {
+      id: c.id,
+      updatedTime: c.updated_time,
+      snippet: c.snippet,
+      unreadCount: c.unread_count,
+      messageCount: c.message_count,
+      participantName: other?.name,
+      participantId: other?.id,
+      participantPicture: other?.picture?.data?.url,
+    };
+  }
+
+  async listConversations(
+    limit = 25,
+    after?: string
+  ): Promise<GraphPage<GraphConversation>> {
+    const cursor = after
+      ? `&after=${encodeURIComponent(after)}`
+      : '';
+    const data = await this.graph<{
+      data?: any[];
+      paging?: { cursors?: { after?: string }; next?: string };
+    }>(
+      `/${encSeg(this.pageId)}/conversations?platform=messenger&fields=id,updated_time,snippet,unread_count,message_count,participants{id,name,picture}&limit=${limit}${cursor}`,
       undefined,
       'listConversations'
     );
-    return (data.data || []).map((c) => {
-      const other = (c.participants?.data || []).find(
-        (p: any) => String(p.id) !== String(this.pageId)
-      );
-      return {
-        id: c.id,
-        updatedTime: c.updated_time,
-        snippet: c.snippet,
-        unreadCount: c.unread_count,
-        messageCount: c.message_count,
-        participantName: other?.name,
-        participantId: other?.id,
-        participantPicture: other?.picture?.data?.url,
-      } satisfies GraphConversation;
-    });
+    return {
+      data: (data.data || []).map((c) => this.mapConversation(c)),
+      nextCursor: data.paging?.next
+        ? data.paging?.cursors?.after
+        : undefined,
+    };
   }
 
   async listMessages(
     conversationId: string,
     limit = 100
   ): Promise<GraphMessage[]> {
+    const id = assertConversationId(conversationId);
     const data = await this.graph<{ messages?: { data?: any[] } }>(
-      `/${conversationId}?fields=messages.limit(${limit}){id,message,created_time,from}`,
+      `/${encSeg(id)}?fields=messages.limit(${limit}){id,message,created_time,from}`,
       undefined,
       'listMessages'
     );
@@ -134,13 +185,14 @@ export class FacebookGraphClient {
   }
 
   async sendMessage(recipientPsid: string, text: string) {
+    const psid = assertPsid(recipientPsid);
     return this.graph(
-      `/${this.pageId}/messages`,
+      `/${encSeg(this.pageId)}/messages`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          recipient: { id: recipientPsid },
+          recipient: { id: psid },
           messaging_type: 'RESPONSE',
           message: { text },
         }),
@@ -149,28 +201,58 @@ export class FacebookGraphClient {
     );
   }
 
-  async listPosts(limit = 25): Promise<GraphPostSummary[]> {
-    const data = await this.graph<{ data?: any[] }>(
-      `/${this.pageId}/posts?fields=id,message,created_time,permalink_url,comments.summary(true).limit(0)&limit=${limit}`,
+  async listPosts(
+    limit = 25,
+    after?: string
+  ): Promise<GraphPage<GraphPostSummary>> {
+    const cursor = after
+      ? `&after=${encodeURIComponent(after)}`
+      : '';
+    const data = await this.graph<{
+      data?: any[];
+      paging?: { cursors?: { after?: string }; next?: string };
+    }>(
+      `/${encSeg(this.pageId)}/posts?fields=id,message,created_time,permalink_url,comments.summary(true).limit(0)&limit=${limit}${cursor}`,
       undefined,
       'listPosts'
     );
-    return (data.data || []).map((p) => ({
-      id: p.id,
-      message: p.message,
-      createdTime: p.created_time,
-      commentCount: p.comments?.summary?.total_count,
-      permalink: p.permalink_url,
-    }));
+    return {
+      data: (data.data || []).map((p) => ({
+        id: p.id,
+        message: p.message,
+        createdTime: p.created_time,
+        commentCount: p.comments?.summary?.total_count,
+        permalink: p.permalink_url,
+      })),
+      nextCursor: data.paging?.next
+        ? data.paging?.cursors?.after
+        : undefined,
+    };
   }
 
-  async listComments(postId: string, limit = 100): Promise<GraphComment[]> {
-    const data = await this.graph<{ data?: any[] }>(
-      `/${postId}/comments?fields=id,from,message,created_time,is_hidden,like_count,comment_count,parent,can_hide,can_like,can_remove,user_likes&limit=${limit}&filter=stream&order=reverse_chronological`,
+  async listComments(
+    postId: string,
+    limit = 50,
+    after?: string
+  ): Promise<GraphPage<GraphComment>> {
+    const id = assertPostId(this.pageId, postId);
+    const cursor = after
+      ? `&after=${encodeURIComponent(after)}`
+      : '';
+    const data = await this.graph<{
+      data?: any[];
+      paging?: { cursors?: { after?: string }; next?: string };
+    }>(
+      `/${encSeg(id)}/comments?fields=id,from,message,created_time,is_hidden,like_count,comment_count,parent,can_hide,can_like,can_remove,user_likes&limit=${limit}&filter=stream&order=reverse_chronological${cursor}`,
       undefined,
       'listComments'
     );
-    return (data.data || []).map((c) => this.mapComment(c));
+    return {
+      data: (data.data || []).map((c) => this.mapComment(c)),
+      nextCursor: data.paging?.next
+        ? data.paging?.cursors?.after
+        : undefined,
+    };
   }
 
   private mapComment(c: any): GraphComment {
@@ -193,8 +275,9 @@ export class FacebookGraphClient {
   }
 
   async replyToComment(commentId: string, message: string) {
+    const id = assertCommentId(commentId);
     return this.graph(
-      `/${commentId}/comments`,
+      `/${encSeg(id)}/comments`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -205,8 +288,9 @@ export class FacebookGraphClient {
   }
 
   async setCommentHidden(commentId: string, hidden: boolean) {
+    const id = assertCommentId(commentId);
     return this.graph(
-      `/${commentId}`,
+      `/${encSeg(id)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -217,24 +301,23 @@ export class FacebookGraphClient {
   }
 
   async deleteComment(commentId: string) {
-    return this.graph(
-      `/${commentId}`,
-      { method: 'DELETE' },
-      'deleteComment'
-    );
+    const id = assertCommentId(commentId);
+    return this.graph(`/${encSeg(id)}`, { method: 'DELETE' }, 'deleteComment');
   }
 
   async likeComment(commentId: string) {
+    const id = assertCommentId(commentId);
     return this.graph(
-      `/${commentId}/likes`,
+      `/${encSeg(id)}/likes`,
       { method: 'POST' },
       'likeComment'
     );
   }
 
   async unlikeComment(commentId: string) {
+    const id = assertCommentId(commentId);
     return this.graph(
-      `/${commentId}/likes`,
+      `/${encSeg(id)}/likes`,
       { method: 'DELETE' },
       'unlikeComment'
     );
@@ -242,7 +325,7 @@ export class FacebookGraphClient {
 
   async subscribeAppToPage() {
     return this.graph(
-      `/${this.pageId}/subscribed_apps`,
+      `/${encSeg(this.pageId)}/subscribed_apps`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -261,6 +344,17 @@ export class FacebookGraphClient {
   }
 }
 
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) {
+    // Compare against self to keep constant-ish work without leaking length via early return alone
+    timingSafeEqual(ba, ba);
+    return false;
+  }
+  return timingSafeEqual(ba, bb);
+}
+
 /** Validate Meta webhook X-Hub-Signature-256. Returns false if invalid. */
 export function verifyFacebookWebhookSignature(
   rawBody: Buffer | string,
@@ -274,12 +368,22 @@ export function verifyFacebookWebhookSignature(
     'sha256=' +
     createHmac('sha256', appSecret).update(rawBody).digest('hex');
   try {
-    const a = Buffer.from(expected);
-    const b = Buffer.from(signatureHeader);
-    if (a.length !== b.length) {
-      return false;
-    }
-    return timingSafeEqual(a, b);
+    return timingSafeStringEqual(expected, signatureHeader);
+  } catch {
+    return false;
+  }
+}
+
+/** Timing-safe compare for the webhook verify token. */
+export function verifyFacebookWebhookVerifyToken(
+  provided: string | undefined,
+  expected: string | undefined
+): boolean {
+  if (!provided || !expected) {
+    return false;
+  }
+  try {
+    return timingSafeStringEqual(provided, expected);
   } catch {
     return false;
   }

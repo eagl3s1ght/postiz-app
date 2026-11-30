@@ -1,11 +1,12 @@
 import {
   FacebookGraphClient,
   verifyFacebookWebhookSignature,
+  verifyFacebookWebhookVerifyToken,
 } from '@gitroom/nestjs-libraries/fork/inbox/facebook-graph.client';
 import crypto from 'crypto';
 
 describe('FacebookGraphClient', () => {
-  const pageId = 'page-1';
+  const pageId = '1234567890';
   const token = 'page-token-secret';
 
   function mockFetch(payload: unknown, ok = true, status = 200) {
@@ -16,11 +17,11 @@ describe('FacebookGraphClient', () => {
     })) as unknown as typeof fetch;
   }
 
-  it('lists conversations and maps the other participant', async () => {
+  it('lists conversations with platform=messenger and maps participant', async () => {
     const fetchImpl = mockFetch({
       data: [
         {
-          id: 'conv-1',
+          id: 't_conv1',
           updated_time: '2026-01-01T00:00:00+0000',
           snippet: 'hello',
           unread_count: 2,
@@ -29,7 +30,7 @@ describe('FacebookGraphClient', () => {
             data: [
               { id: pageId, name: 'My Page' },
               {
-                id: 'user-9',
+                id: '999888777',
                 name: 'Alex',
                 picture: { data: { url: 'https://img/a' } },
               },
@@ -39,22 +40,22 @@ describe('FacebookGraphClient', () => {
       ],
     });
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    const rows = await client.listConversations();
-    expect(rows).toEqual([
+    const page = await client.listConversations();
+    expect(page.data).toEqual([
       {
-        id: 'conv-1',
+        id: 't_conv1',
         updatedTime: '2026-01-01T00:00:00+0000',
         snippet: 'hello',
         unreadCount: 2,
         messageCount: 5,
         participantName: 'Alex',
-        participantId: 'user-9',
+        participantId: '999888777',
         participantPicture: 'https://img/a',
       },
     ]);
-    expect(String((fetchImpl as jest.Mock).mock.calls[0][0])).toContain(
-      encodeURIComponent(token)
-    );
+    const url = String((fetchImpl as jest.Mock).mock.calls[0][0]);
+    expect(url).toContain('platform=messenger');
+    expect(url).toContain(encodeURIComponent(token));
   });
 
   it('lists messages and marks page-authored as outgoing', async () => {
@@ -71,13 +72,13 @@ describe('FacebookGraphClient', () => {
             id: 'm1',
             message: 'hi',
             created_time: '2026-01-01T00:00:00+0000',
-            from: { id: 'user-9', name: 'Alex' },
+            from: { id: '999888777', name: 'Alex' },
           },
         ],
       },
     });
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    const rows = await client.listMessages('conv-1');
+    const rows = await client.listMessages('t_conv1');
     expect(rows.map((m) => m.direction)).toEqual(['incoming', 'outgoing']);
     expect(rows[0].message).toBe('hi');
   });
@@ -85,11 +86,11 @@ describe('FacebookGraphClient', () => {
   it('sends a Messenger reply', async () => {
     const fetchImpl = mockFetch({ message_id: 'mid.1' });
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    await client.sendMessage('user-9', 'Thanks!');
+    await client.sendMessage('999888777', 'Thanks!');
     const [, init] = (fetchImpl as jest.Mock).mock.calls[0];
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toEqual({
-      recipient: { id: 'user-9' },
+      recipient: { id: '999888777' },
       messaging_type: 'RESPONSE',
       message: { text: 'Thanks!' },
     });
@@ -99,7 +100,7 @@ describe('FacebookGraphClient', () => {
     const fetchImpl = mockFetch({
       data: [
         {
-          id: 'c1',
+          id: '111_222',
           message: 'nice',
           created_time: '2026-01-02T00:00:00+0000',
           from: { id: 'u1', name: 'Sam' },
@@ -112,38 +113,41 @@ describe('FacebookGraphClient', () => {
           user_likes: false,
         },
       ],
+      paging: { next: 'https://graph/...', cursors: { after: 'CUR' } },
     });
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    const rows = await client.listComments('post-1');
-    expect(rows[0]).toMatchObject({
-      id: 'c1',
+    const page = await client.listComments(`${pageId}_99`);
+    expect(page.data[0]).toMatchObject({
+      id: '111_222',
       message: 'nice',
       fromName: 'Sam',
       canHide: true,
       isLiked: false,
     });
+    expect(page.nextCursor).toBe('CUR');
   });
 
   it('hide / delete / like hit the expected methods', async () => {
     const fetchImpl = mockFetch({ success: true });
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    await client.setCommentHidden('c1', true);
-    await client.deleteComment('c1');
-    await client.likeComment('c1');
+    await client.setCommentHidden('111_222', true);
+    await client.deleteComment('111_222');
+    await client.likeComment('111_222');
     const methods = (fetchImpl as jest.Mock).mock.calls.map((c) => c[1]?.method);
     expect(methods).toEqual(['POST', 'DELETE', 'POST']);
   });
 
-  it('throws without leaking the token on Graph errors', async () => {
+  it('throws FacebookGraphError without leaking the token', async () => {
     const fetchImpl = mockFetch(
-      { error: { message: 'Invalid OAuth access token' } },
+      { error: { message: 'Invalid OAuth access token', code: 190 } },
       false,
       400
     );
     const client = new FacebookGraphClient(pageId, token, fetchImpl);
-    await expect(client.listConversations()).rejects.toThrow(
-      /Invalid OAuth access token/
-    );
+    await expect(client.listConversations()).rejects.toMatchObject({
+      name: 'FacebookGraphError',
+      code: 190,
+    });
     try {
       await client.listConversations();
     } catch (e: any) {
@@ -171,5 +175,17 @@ describe('verifyFacebookWebhookSignature', () => {
     expect(
       verifyFacebookWebhookSignature(body, 'sha256=deadbeef', secret)
     ).toBe(false);
+  });
+});
+
+describe('verifyFacebookWebhookVerifyToken', () => {
+  it('accepts matching tokens timing-safely', () => {
+    expect(verifyFacebookWebhookVerifyToken('abc', 'abc')).toBe(true);
+  });
+
+  it('rejects mismatches and missing values', () => {
+    expect(verifyFacebookWebhookVerifyToken('abc', 'xyz')).toBe(false);
+    expect(verifyFacebookWebhookVerifyToken(undefined, 'abc')).toBe(false);
+    expect(verifyFacebookWebhookVerifyToken('abc', undefined)).toBe(false);
   });
 });
