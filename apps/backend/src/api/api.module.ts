@@ -56,6 +56,11 @@ import { FarcasterProvider } from '@gitroom/backend/services/auth/providers/farc
 import { WalletProvider } from '@gitroom/backend/services/auth/providers/wallet.provider';
 import { OauthProvider } from '@gitroom/backend/services/auth/providers/oauth.provider';
 import { StripeController } from '@gitroom/backend/api/routes/stripe.controller';
+// FORK: Facebook inbox + comment moderation (gated by FORK_INBOX_ENABLED)
+import { ForkInboxController } from '@gitroom/backend/api/routes/fork/inbox.controller';
+import { ForkFacebookWebhookController } from '@gitroom/backend/api/routes/fork/facebook-webhook.controller';
+import { ForkInboxService } from '@gitroom/nestjs-libraries/fork/inbox/fork-inbox.service';
+import { isForkInboxEnabled } from '@gitroom/nestjs-libraries/fork/config/fork-flags';
 
 const authenticatedController = [
   UsersController,
@@ -78,6 +83,8 @@ const authenticatedController = [
   OAuthAuthorizedController,
   AnnouncementsController,
   AdminController,
+  // FORK:
+  ...(isForkInboxEnabled() ? [ForkInboxController] : []),
 ];
 @Module({
   imports: [UploadModule],
@@ -100,6 +107,8 @@ const authenticatedController = [
         OAuthController,
         MediaWidgetController,
         ClippingWidgetController,
+        // FORK: public Meta webhook (no auth middleware)
+        ...(isForkInboxEnabled() ? [ForkFacebookWebhookController] : []),
         ...authenticatedController,
       ],
   providers: [
@@ -125,6 +134,8 @@ const authenticatedController = [
     FarcasterProvider,
     WalletProvider,
     OauthProvider,
+    // FORK:
+    ...(isForkInboxEnabled() ? [ForkInboxService] : []),
   ],
   get exports() {
     return [...this.imports, ...this.providers];

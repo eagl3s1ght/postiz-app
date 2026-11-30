@@ -17,7 +17,7 @@ interface MenuItemInterface {
 }
 
 export const useMenuItem = () => {
-  const { isGeneral } = useVariables();
+  const { isGeneral, forkInboxEnabled } = useVariables();
   const t = useT();
 
   const firstMenu = [
@@ -101,6 +101,67 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/media',
+    },
+    // FORK: Inbox + comment moderation (hidden unless forkInboxEnabled)
+    {
+      name: t('inbox', 'Inbox'),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+        >
+          <path
+            d="M22 12.5V7.5C22 5.29086 20.2091 3.5 18 3.5H6C3.79086 3.5 2 5.29086 2 7.5V16.5C2 18.7091 3.79086 20.5 6 20.5H11"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M6.5 8.5L10.7324 11.3249C11.5062 11.841 12.4938 11.841 13.2676 11.3249L17.5 8.5"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M15 17.5H22M22 17.5L19.5 15M22 17.5L19.5 20"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
+      path: '/inbox',
+      hide: !forkInboxEnabled,
+    },
+    {
+      name: t('moderation', 'Moderation'),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+        >
+          <path
+            d="M8 10.5H16M8 14H13"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M4 7.5C4 5.29086 5.79086 3.5 8 3.5H16C18.2091 3.5 20 5.29086 20 7.5V13C20 16.866 16.866 20 13 20H8C5.79086 20 4 18.2091 4 16V7.5Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+        </svg>
+      ),
+      path: '/moderation',
+      hide: !forkInboxEnabled,
     },
   ] satisfies MenuItemInterface[] as MenuItemInterface[];
 

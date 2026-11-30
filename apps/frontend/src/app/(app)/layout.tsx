@@ -86,6 +86,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             !!process.env.RUNPOD_API_KEY &&
             !!process.env.RUNPOD_ENDPOINT_ID
           }
+          // FORK: show Inbox / Moderation when enabled
+          forkInboxEnabled={
+            process.env.NEXT_PUBLIC_FORK_INBOX_ENABLED === 'true' ||
+            process.env.FORK_INBOX_ENABLED === 'true'
+          }
         >
           <SentryComponent>
             <HtmlComponent />

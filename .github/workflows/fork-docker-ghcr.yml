@@ -1,0 +1,71 @@
+# FORK: build production image (Dockerfile.dev, same as upstream) and push to GHCR
+# for local compose replacement of ghcr.io/gitroomhq/postiz-app when the home PC
+# cannot finish the Docker build (RAM).
+name: Fork Docker (GHCR)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cursor/facebook-inbox-moderation-df6b
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo docker system prune -af || true
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set short SHA
+        id: meta
+        run: echo "short_sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.dev
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          build-args: |
+            NEXT_PUBLIC_VERSION=fork-pr1-${{ steps.meta.outputs.short_sha }}
+          tags: |
+            ghcr.io/eagl3s1ght/postiz-app:fork-pr1
+            ghcr.io/eagl3s1ght/postiz-app:sha-${{ steps.meta.outputs.short_sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Dockerfile.dev already sets NODE_OPTIONS during pnpm build; keep a
+          # host-side hint for any tools that read it during the build.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+
+      - name: Report image
+        run: |
+          echo "digest=${{ steps.build.outputs.digest }}"
+          docker buildx imagetools inspect ghcr.io/eagl3s1ght/postiz-app:fork-pr1
+          echo "---"
+          docker buildx imagetools inspect "ghcr.io/eagl3s1ght/postiz-app:sha-${{ steps.meta.outputs.short_sha }}"
